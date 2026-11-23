@@ -1,6 +1,7 @@
 // Copyright 2026-present 650 Industries. All rights reserved.
 
 import ExpoAppMetrics
+import ExpoObserveInterface
 import Foundation
 
 /// Records what integration clients report. Tests replace it.
@@ -62,6 +63,7 @@ internal struct AppMetricsIntegrationRecorder: IntegrationRecorder {
 internal final class IntegrationClient: ObserveClient, @unchecked Sendable {
   static let defaultErrorGroup = "error"
   static let defaultWarningGroup = "warning"
+  static let defaultEventGroup = "event"
 
   let integration: String
   private let ignoredCodes: Set<String>
@@ -124,6 +126,33 @@ internal final class IntegrationClient: ObserveClient, @unchecked Sendable {
         integration: integration
       )
     }
+  }
+
+  @discardableResult
+  func logEvent(_ event: ObserveEvent) -> Bool {
+    return lock.withLock {
+      guard isValid, recorder.isConsentGranted,
+        limiter.allow(Self.rateLimitMessage(of: event), in: event.rateLimitGroup ?? Self.defaultEventGroup) != nil
+      else {
+        return false
+      }
+      return recorder.logEvent(
+        event.name,
+        displayName: event.displayName,
+        body: event.body,
+        attributes: event.attributes.mapValues { $0.anyValue },
+        severity: Severity(rawValue: event.severity.rawValue) ?? .info,
+        integration: integration
+      )
+    }
+  }
+
+  /// An event has no message, so its name, attributes, and body take the place of the message in the rate limit. The
+  /// attributes come before the body, because the limiter compares only the first `ReportLimiter.maxMessageLength`
+  /// characters.
+  private static func rateLimitMessage(of event: ObserveEvent) -> String {
+    let attributes = event.attributes.sorted { $0.key < $1.key }.map { "\($0.key)=\($0.value.anyValue)" }
+    return ([event.name] + attributes + [event.body ?? ""]).joined(separator: "\n")
   }
 
   private func isIgnored(_ code: String?) -> Bool {
